@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -49,14 +50,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.util.UUID
 import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
-        val store = Store(File(filesDir, "data.json"))
+        val store = Repo.get(this)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF6B4423), secondary = Color(0xFF2F5D62), background = Color(0xFFFAF5EC), surface = Color(0xFFFAF5EC))) {
                 Surface(Modifier.fillMaxSize()) { App(store) }
@@ -78,6 +82,13 @@ fun App(store: Store) {
     val active = store.books.find { it.id == store.activeBookId }
     val detail = store.books.find { it.id == detailId }
     BackHandler(enabled = detail != null && active == null) { detailId = null }
+    val ctx = LocalContext.current
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) TimerNotification.update(ctx, store) }
+    LaunchedEffect(active != null) {
+        if (active != null && android.os.Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     Scaffold(bottomBar = {
         if (detail == null && active == null) NavigationBar {
@@ -111,11 +122,28 @@ fun ShelfScreen(store: Store, open: (String) -> Unit) {
     var spines by rememberSaveable { mutableStateOf(true) }
     var adding by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    var status by rememberSaveable { mutableIntStateOf(0) } // 0 all, 1 reading, 2 planned, 3 finished
+    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var sortMenu by remember { mutableStateOf(false) }
+    val sortNames = listOf("Добавлено", "Название", "Автор", "Дата прочтения")
     val q = query.trim()
     val digits = q.filter { it.isDigit() }
+    val started = store.sessions.map { it.bookId }.toSet()
+    fun statusOf(b: Book) = when {
+        b.finishedDay != null -> 3
+        b.currentPage > 0 || b.id in started || b.id == store.activeBookId -> 1
+        else -> 2
+    }
     val shown = store.books.filter {
-        q.isEmpty() || it.title.contains(q, true) || it.author.contains(q, true) ||
-            (digits.length >= 3 && it.isbn.filter { c -> c.isDigit() }.contains(digits))
+        (status == 0 || statusOf(it) == status) && (q.isEmpty() || it.title.contains(q, true) || it.author.contains(q, true) ||
+            (digits.length >= 3 && it.isbn.filter { c -> c.isDigit() }.contains(digits)))
+    }.let { list ->
+        when (sort) {
+            1 -> list.sortedBy { it.title.lowercase() }
+            2 -> list.sortedBy { it.author.lowercase() }
+            3 -> list.sortedByDescending { it.finishedDay ?: Long.MIN_VALUE }
+            else -> list
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -130,6 +158,16 @@ fun ShelfScreen(store: Store, open: (String) -> Unit) {
         Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(spines, { spines = true }, { Text("Корешки") })
             FilterChip(!spines, { spines = false }, { Text("Обложки") })
+            Spacer(Modifier.weight(1f))
+            Box {
+                TextButton({ sortMenu = true }) { Text(sortNames[sort] + " ▾") }
+                DropdownMenu(sortMenu, { sortMenu = false }) {
+                    sortNames.forEachIndexed { i, n -> DropdownMenuItem({ Text(n) }, { sort = i; sortMenu = false }) }
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Все", "Читаю", "В планах", "Прочитано").forEachIndexed { i, n -> FilterChip(status == i, { status = i }, { Text(n) }) }
         }
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(backPanel)) {
@@ -165,7 +203,7 @@ fun ShelfScreen(store: Store, open: (String) -> Unit) {
         }
     }
 
-    if (adding) BookDialog(null, { adding = false }) { t, a, i, p, _, cv -> store.addBook(t, a, i, p, cv); adding = false }
+    if (adding) BookDialog(null, { adding = false }) { store.add(it); adding = false }
     if (picking) AlertDialog(
         onDismissRequest = { picking = false },
         confirmButton = {},
@@ -230,7 +268,7 @@ fun Cover(b: Book, onClick: () -> Unit) {
 // ---------- Add / edit dialog ----------
 
 @Composable
-fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (String, String, String, Int, Int, String?) -> Unit) {
+fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (Book) -> Unit) {
     var title by remember { mutableStateOf(book?.title ?: "") }
     var author by remember { mutableStateOf(book?.author ?: "") }
     var isbn by remember { mutableStateOf(book?.isbn ?: "") }
@@ -238,6 +276,7 @@ fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (String, String, Stri
     var cur by remember { mutableStateOf(book?.currentPage?.toString() ?: "0") }
     val p = pages.toIntOrNull() ?: 0
     var coverUrl by remember { mutableStateOf(book?.coverUrl) }
+    var notes by remember { mutableStateOf(book?.notes ?: "") }
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences("app", 0)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -248,6 +287,20 @@ fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (String, String, Stri
     var hits by remember { mutableStateOf<List<Hit>>(emptyList()) }
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    fun search(q: String) {
+        status = "Поиск…"
+        scope.launch {
+            runCatching { searchOnline(q, googleKey(prefs)) }
+                .onSuccess { hits = it; status = if (it.isNotEmpty()) "" else if (googleKey(prefs).isBlank()) "Ничего не найдено. Для украинских и других неанглийских изданий добавьте ключ Google Books (вкладка «Цели»)" else "Ничего не найдено" }
+                .onFailure { status = "Нет связи с сервером" }
+        }
+    }
+    fun scan() {
+        val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A).build()
+        GmsBarcodeScanning.getClient(ctx, opts).startScan()
+            .addOnSuccessListener { b -> b.rawValue?.let { online = it; search(it) } }
+            .addOnFailureListener { status = "Не удалось открыть сканер" }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (book == null) "Новая книга" else "Редактировать") },
@@ -256,15 +309,9 @@ fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (String, String, Stri
                 if (book == null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(online, { online = it }, Modifier.weight(1f), label = { Text("Найти онлайн") }, placeholder = { Text("Название, автор или ISBN") }, singleLine = true)
-                        Button({
-                            status = "Поиск…"
-                            scope.launch {
-                                runCatching { searchOnline(online.trim(), googleKey(prefs)) }
-                                    .onSuccess { hits = it; status = if (it.isNotEmpty()) "" else if (googleKey(prefs).isBlank()) "Ничего не найдено. Для украинских и других неанглийских изданий добавьте ключ Google Books (вкладка «Цели»)" else "Ничего не найдено" }
-                                    .onFailure { status = "Нет связи с сервером" }
-                            }
-                        }, enabled = online.isNotBlank()) { Text("OK") }
+                        Button({ search(online.trim()) }, enabled = online.isNotBlank()) { Text("OK") }
                     }
+                    OutlinedButton({ scan() }) { Text("Сканировать штрихкод") }
                     if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
                     hits.forEach { h ->
                         HitRow(h) { title = h.title; author = h.author; isbn = h.isbn; pages = h.pages?.toString() ?: pages; coverUrl = h.coverUrl; hits = emptyList() }
@@ -276,11 +323,17 @@ fun BookDialog(book: Book?, onDismiss: () -> Unit, onSave: (String, String, Stri
                 OutlinedTextField(isbn, { isbn = it.filter { c -> c.isDigit() || c == '-' || c == 'X' }.take(17) }, label = { Text("ISBN") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(pages, { pages = it.digits() }, label = { Text("Страниц") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedButton({ picker.launch("image/*") }) { Text(if (coverUrl == null) "Обложка из галереи" else "Сменить обложку (есть)") }
+                OutlinedTextField(notes, { notes = it }, label = { Text("Заметки") }, minLines = 3)
                 if (book != null) OutlinedTextField(cur, { cur = it.digits() }, label = { Text("Текущая страница") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
         confirmButton = {
-            TextButton({ onSave(title.trim(), author.trim(), isbn.trim(), p, cur.toIntOrNull() ?: 0, coverUrl) }, enabled = title.isNotBlank() && p > 0) { Text("Сохранить") }
+            TextButton({
+                onSave(
+                    (book ?: Book(UUID.randomUUID().toString(), "", "", "", 0, color = spineColors.random()))
+                        .copy(title = title.trim(), author = author.trim(), isbn = isbn.trim(), pages = p, currentPage = cur.toIntOrNull() ?: 0, coverUrl = coverUrl, notes = notes.trim()),
+                )
+            }, enabled = title.isNotBlank() && p > 0) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Отмена") } },
     )
@@ -328,13 +381,23 @@ fun DetailScreen(store: Store, book: Book, back: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var pickingDate by remember { mutableStateOf(false) }
-    val hist = store.sessions.filter { it.bookId == book.id }.reversed()
+    var editingSession by remember { mutableStateOf<Int?>(null) }
+    val hist = store.sessions.withIndex().filter { it.value.bookId == book.id }.reversed()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(back) { Text("← Назад") }
         rememberCover(book)?.let { Image(it, null, Modifier.height(220.dp).aspectRatio(it.width / it.height.toFloat()).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Crop) }
         Text(book.title, style = MaterialTheme.typography.headlineSmall)
         if (book.author.isNotBlank()) Text(book.author, style = MaterialTheme.typography.titleMedium)
         if (book.isbn.isNotBlank()) Text("ISBN ${book.isbn}")
+        Row {
+            repeat(5) { i ->
+                Text(
+                    if (i < book.rating) "★" else "☆", fontSize = 30.sp, color = Color(0xFFC8962E),
+                    modifier = Modifier.clickable { store.update(book.copy(rating = if (book.rating == i + 1) 0 else i + 1)) }.padding(end = 6.dp),
+                )
+            }
+        }
+        if (book.notes.isNotBlank()) Text(book.notes)
         LinearProgressIndicator({ book.currentPage / book.pages.toFloat() }, Modifier.fillMaxWidth())
         Text("Страница ${book.currentPage} из ${book.pages}" + (book.finishedDay?.let { " · прочитана ${LocalDate.ofEpochDay(it)}" } ?: ""))
         if (book.finishedDay == null) Button({ store.startTimer(book.id) }, Modifier.fillMaxWidth()) { Text("Начать чтение") }
@@ -348,11 +411,43 @@ fun DetailScreen(store: Store, book: Book, back: () -> Unit) {
         }
         Text("Сессии чтения", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
         if (hist.isEmpty()) Text("Пока нет")
-        hist.forEach { Text("${LocalDate.ofEpochDay(it.day)} · ${it.seconds / 60} мин · ${it.pages} стр.") }
+        hist.forEach { (i, ss) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${LocalDate.ofEpochDay(ss.day)} · ${ss.seconds / 60} мин · ${ss.pages} стр.", Modifier.weight(1f))
+                TextButton({ editingSession = i }) { Text("Правка") }
+            }
+        }
     }
-    if (editing) BookDialog(book, { editing = false }) { t, a, i, p, c, cv ->
-        store.update(book.copy(title = t, author = a, isbn = i, pages = p, currentPage = c, coverUrl = cv)); editing = false
+    editingSession?.let { i ->
+        store.sessions.getOrNull(i)?.let { ss ->
+            var mins by remember(i) { mutableStateOf((ss.seconds / 60).toString()) }
+            var pg by remember(i) { mutableStateOf(ss.pages.toString()) }
+            AlertDialog(
+                onDismissRequest = { editingSession = null },
+                title = { Text("Сессия ${LocalDate.ofEpochDay(ss.day)}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(mins, { mins = it.digits() }, label = { Text("Минут") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        OutlinedTextField(pg, { pg = it.digits() }, label = { Text("Страниц") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        Text("Прогресс самой книги не меняется — его правят через «Изменить».", fontSize = 12.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton({
+                        val m = mins.toIntOrNull() ?: 0
+                        store.updateSession(i, ss.copy(seconds = if (m == ss.seconds / 60) ss.seconds else m * 60, pages = pg.toIntOrNull() ?: 0)); editingSession = null
+                    }) { Text("Сохранить") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton({ store.deleteSession(i); editingSession = null }) { Text("Удалить") }
+                        TextButton({ editingSession = null }) { Text("Отмена") }
+                    }
+                },
+            )
+        }
     }
+    if (editing) BookDialog(book, { editing = false }) { store.update(it); editing = false }
     if (pickingDate) FinishedDateDialog(book.finishedDay ?: today(), { pickingDate = false }) { store.setFinished(book, true, it); pickingDate = false }
     if (deleting) AlertDialog(
         onDismissRequest = { deleting = false },

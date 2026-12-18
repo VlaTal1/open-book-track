@@ -28,6 +28,8 @@ data class Book(
     val finishedDay: Long? = null,
     val color: Int,
     val coverUrl: String? = null,
+    val rating: Int = 0,
+    val notes: String = "",
 )
 
 data class Session(val bookId: String, val day: Long, val seconds: Int, val pages: Int)
@@ -73,6 +75,7 @@ class Store(private val file: File) {
                         j.has("coverId") -> "https://covers.openlibrary.org/b/id/${j.getLong("coverId")}-M.jpg?default=false" // exports from older versions
                         else -> null
                     },
+                    j.optInt("rating"), j.optString("notes"),
                 )
             }
         }
@@ -97,7 +100,7 @@ class Store(private val file: File) {
         put("version", 1)
         put("books", JSONArray(books.map {
             JSONObject().put("id", it.id).put("title", it.title).put("author", it.author).put("isbn", it.isbn)
-                .put("pages", it.pages).put("currentPage", it.currentPage).put("color", it.color)
+                .put("pages", it.pages).put("currentPage", it.currentPage).put("color", it.color).put("rating", it.rating).put("notes", it.notes)
                 .apply { it.finishedDay?.let { d -> put("finishedDay", d) }; it.coverUrl?.let { c -> put("coverUrl", c) } }
         }))
         put("sessions", JSONArray(sessions.map {
@@ -111,12 +114,16 @@ class Store(private val file: File) {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(toJson())
         tmp.renameTo(file)
+        onTimerChange?.invoke()
     }
 
-    fun addBook(title: String, author: String, isbn: String, pages: Int, coverUrl: String?) {
-        books.add(Book(UUID.randomUUID().toString(), title, author, isbn, pages, color = spineColors.random(), coverUrl = coverUrl))
-        save()
-    }
+    /** Called after every save so the ongoing notification can follow the timer. */
+    var onTimerChange: (() -> Unit)? = null
+
+    fun add(b: Book) { books.add(b); save() }
+
+    fun updateSession(i: Int, s: Session) { sessions[i] = s; save() }
+    fun deleteSession(i: Int) { sessions.removeAt(i); save() }
 
     fun update(b: Book) {
         val i = books.indexOfFirst { it.id == b.id }
@@ -264,4 +271,18 @@ fun saveLocalCover(dir: File, cr: ContentResolver, uri: Uri): String {
     File(dir, "covers").mkdirs()
     FileOutputStream(File(dir, "covers/$name")).use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
     return "local:$name"
+}
+
+/** One Store per process, shared by the activity and the notification receiver. */
+object Repo {
+    @Volatile private var store: Store? = null
+    fun get(ctx: android.content.Context): Store = store ?: synchronized(this) {
+        store ?: run {
+            val app = ctx.applicationContext
+            Store(File(app.filesDir, "data.json")).also { s ->
+                s.onTimerChange = { TimerNotification.update(app, s) }
+                store = s
+            }
+        }
+    }
 }

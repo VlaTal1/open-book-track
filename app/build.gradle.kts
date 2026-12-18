@@ -36,4 +36,5 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }
