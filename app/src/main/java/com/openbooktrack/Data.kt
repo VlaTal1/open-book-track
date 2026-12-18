@@ -122,6 +122,8 @@ class Store(private val file: File) {
 
     fun add(b: Book) { books.add(b); save() }
 
+    fun moveBook(from: Int, to: Int) { books.add(to, books.removeAt(from)); save() }
+
     fun updateSession(i: Int, s: Session) { sessions[i] = s; save() }
     fun deleteSession(i: Int) { sessions.removeAt(i); save() }
 

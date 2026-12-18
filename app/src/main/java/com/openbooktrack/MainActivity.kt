@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -93,9 +94,10 @@ fun App(store: Store) {
     Scaffold(bottomBar = {
         if (detail == null && active == null) NavigationBar {
             NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Home, null) }, label = { Text("Полка") })
-            NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.DateRange, null) }, label = { Text("Календарь") })
-            NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Статистика") })
-            NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Star, null) }, label = { Text("Цели") })
+            NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.Menu, null) }, label = { Text("Порядок") })
+            NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.DateRange, null) }, label = { Text("Календарь") })
+            NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Статистика") })
+            NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Icons.Default.Star, null) }, label = { Text("Цели") })
         }
     }) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
@@ -103,8 +105,9 @@ fun App(store: Store) {
                 active != null -> TimerScreen(store, active)
                 detail != null -> DetailScreen(store, detail, back = { detailId = null })
                 tab == 0 -> ShelfScreen(store, open = { detailId = it })
-                tab == 1 -> CalendarScreen(store, open = { detailId = it })
-                tab == 2 -> StatsScreen(store)
+                tab == 1 -> OrderScreen(store)
+                tab == 2 -> CalendarScreen(store, open = { detailId = it })
+                tab == 3 -> StatsScreen(store)
                 else -> GoalsScreen(store)
             }
         }
@@ -127,7 +130,7 @@ fun ShelfScreen(store: Store, open: (String) -> Unit) {
     var status by remember { mutableIntStateOf(prefs.getInt("status", 0)) } // 0 all, 1 reading, 2 planned, 3 finished
     var sort by remember { mutableIntStateOf(prefs.getInt("sort", 0)) }
     var sortMenu by remember { mutableStateOf(false) }
-    val sortNames = listOf("Добавлено", "Название", "Автор", "Дата прочтения")
+    val sortNames = listOf("Мой порядок", "Название", "Автор", "Дата прочтения")
     val q = query.trim()
     val digits = q.filter { it.isDigit() }
     val started = store.sessions.map { it.bookId }.toSet()
