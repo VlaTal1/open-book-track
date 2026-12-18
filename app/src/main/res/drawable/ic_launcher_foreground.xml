@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- four spines standing on a shelf board, inside the 66dp adaptive-icon safe zone -->
+    <path android:fillColor="#2F5D62" android:pathData="M27,40h14v38h-14z" />
+    <path android:fillColor="#8B3A3A" android:pathData="M43,31h14v47h-14z" />
+    <path android:fillColor="#E0B94A" android:pathData="M43,35h14v3h-14z" />
+    <path android:fillColor="#5B4B8A" android:pathData="M59,43h10v35h-10z" />
+    <path android:fillColor="#B5651D" android:pathData="M71,37h10v41h-10z" />
+    <path android:fillColor="#8A5A32" android:pathData="M22,78h64v6h-64z" />
+</vector>
