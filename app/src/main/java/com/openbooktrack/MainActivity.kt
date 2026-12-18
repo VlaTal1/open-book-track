@@ -119,11 +119,13 @@ private fun spineH(b: Book) = (130 + b.pages / 10).coerceIn(130, 190).dp
 @Composable
 fun ShelfScreen(store: Store, open: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    var spines by rememberSaveable { mutableStateOf(true) }
+    // View settings live in prefs: rememberSaveable is lost when switching tabs, because the screen leaves composition.
+    val prefs = LocalContext.current.getSharedPreferences("app", 0)
+    var spines by remember { mutableStateOf(prefs.getBoolean("spines", true)) }
     var adding by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
-    var status by rememberSaveable { mutableIntStateOf(0) } // 0 all, 1 reading, 2 planned, 3 finished
-    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var status by remember { mutableIntStateOf(prefs.getInt("status", 0)) } // 0 all, 1 reading, 2 planned, 3 finished
+    var sort by remember { mutableIntStateOf(prefs.getInt("sort", 0)) }
     var sortMenu by remember { mutableStateOf(false) }
     val sortNames = listOf("Добавлено", "Название", "Автор", "Дата прочтения")
     val q = query.trim()
@@ -156,18 +158,18 @@ fun ShelfScreen(store: Store, open: (String) -> Unit) {
             FilledTonalButton({ picking = true }, enabled = store.books.any { it.finishedDay == null }) { Text("Читать") }
         }
         Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(spines, { spines = true }, { Text("Корешки") })
-            FilterChip(!spines, { spines = false }, { Text("Обложки") })
+            FilterChip(spines, { spines = true; prefs.edit().putBoolean("spines", true).apply() }, { Text("Корешки") })
+            FilterChip(!spines, { spines = false; prefs.edit().putBoolean("spines", false).apply() }, { Text("Обложки") })
             Spacer(Modifier.weight(1f))
             Box {
                 TextButton({ sortMenu = true }) { Text(sortNames[sort] + " ▾") }
                 DropdownMenu(sortMenu, { sortMenu = false }) {
-                    sortNames.forEachIndexed { i, n -> DropdownMenuItem({ Text(n) }, { sort = i; sortMenu = false }) }
+                    sortNames.forEachIndexed { i, n -> DropdownMenuItem({ Text(n) }, { sort = i; sortMenu = false; prefs.edit().putInt("sort", i).apply() }) }
                 }
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Все", "Читаю", "В планах", "Прочитано").forEachIndexed { i, n -> FilterChip(status == i, { status = i }, { Text(n) }) }
+            listOf("Все", "Читаю", "В планах", "Прочитано").forEachIndexed { i, n -> FilterChip(status == i, { status = i; prefs.edit().putInt("status", i).apply() }, { Text(n) }) }
         }
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(backPanel)) {
