@@ -16,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.LocalDate
+import java.util.Base64
 import java.util.UUID
 
 data class Book(
@@ -34,6 +35,9 @@ data class Book(
 
 data class Session(val bookId: String, val day: Long, val seconds: Int, val pages: Int)
 data class Goals(val yearBooks: Int = 0, val dayPages: Int = 0, val dayMinutes: Int = 0)
+
+/** Only names we generate ourselves are accepted from an import, so a crafted file cannot write outside the covers folder. */
+private val LOCAL_COVER = Regex("local-[A-Za-z0-9-]+\\.jpg")
 
 fun today(): Long = LocalDate.now().toEpochDay()
 
@@ -86,6 +90,10 @@ class Store(private val file: File) {
             }
         }
         val g = o.optJSONObject("goals")?.let { Goals(it.optInt("yearBooks"), it.optInt("dayPages"), it.optInt("dayMinutes")) } ?: Goals()
+        // Gallery covers travel inside the export as base64; decode now so a bad file fails before anything is replaced.
+        val covers = o.optJSONObject("covers")?.let { c ->
+            c.keys().asSequence().filter { k -> LOCAL_COVER.matches(k) }.associateWith { k -> Base64.getDecoder().decode(c.getString(k)) }
+        } ?: emptyMap()
         val active = if (keepTimer) o.optString("activeBookId").takeIf { id -> b.any { it.id == id } } else null
         books.clear(); books.addAll(b)
         sessions.clear(); sessions.addAll(s)
@@ -93,7 +101,18 @@ class Store(private val file: File) {
         activeBookId = active
         activeStart = if (active != null) o.optLong("activeStart") else 0L
         activeElapsed = if (active != null) o.optLong("activeElapsed") else 0L
+        coversDir.mkdirs()
+        covers.forEach { (name, bytes) -> File(coversDir, name).writeBytes(bytes) }
+        pruneCovers()
         save()
+    }
+
+    private val coversDir get() = File(file.parentFile, "covers")
+
+    /** Deletes cached covers no book refers to (e.g. thumbnails of search results that were never picked). */
+    private fun pruneCovers() {
+        val keep = books.mapNotNull { it.coverUrl }.map { if (it.startsWith("local:")) it.removePrefix("local:") else "${it.hashCode()}.jpg" }.toSet()
+        coversDir.listFiles()?.forEach { if (it.name !in keep) it.delete() }
     }
 
     fun toJson(forExport: Boolean = false): String = JSONObject().apply {
@@ -107,6 +126,14 @@ class Store(private val file: File) {
             JSONObject().put("bookId", it.bookId).put("day", it.day).put("seconds", it.seconds).put("pages", it.pages)
         }))
         put("goals", JSONObject().put("yearBooks", goals.yearBooks).put("dayPages", goals.dayPages).put("dayMinutes", goals.dayMinutes))
+        if (forExport) {
+            val local = JSONObject()
+            books.mapNotNull { it.coverUrl }.filter { it.startsWith("local:") }.forEach { u ->
+                val name = u.removePrefix("local:")
+                File(coversDir, name).takeIf { f -> f.exists() }?.let { f -> local.put(name, Base64.getEncoder().encodeToString(f.readBytes())) }
+            }
+            put("covers", local)
+        }
         if (!forExport && activeBookId != null) put("activeBookId", activeBookId).put("activeStart", activeStart).put("activeElapsed", activeElapsed)
     }.toString()
 
